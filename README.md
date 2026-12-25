@@ -1,5 +1,7 @@
 # Wind Compass
 
+<img src="images/icon.png" alt="Wind Compass icon" width="96" height="96" />
+
 A dashboard card that shows wind speed and the direction the wind is coming from.
 
 ![Wind Compass card showing 16 km/h from the north](images/wind-compass.png)
