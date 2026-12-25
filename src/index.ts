@@ -61,7 +61,7 @@ declare global {
 }
 
 console.info(
-  "%c WIND-COMPASS %c 1.0.0 ",
+  "%c WIND-COMPASS %c 1.1.0 ",
   "color: white; background: #1c5cab; font-weight: 700;",
   "color: #1c5cab; background: white; font-weight: 700;",
 );
