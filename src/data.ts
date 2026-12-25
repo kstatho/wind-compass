@@ -370,8 +370,47 @@ export function findSensor(
   );
 }
 
-function sampleTime(item: HassEntity): number {
-  return Date.parse(item.last_changed ?? item.last_updated ?? "") || 0;
+const HISTORY_BUCKET_MS = 5 * 60_000;
+
+interface HistoryRow {
+  entity_id?: string;
+  state?: string;
+  s?: string;
+  attributes?: Record<string, unknown>;
+  a?: Record<string, unknown>;
+  last_changed?: string;
+  last_updated?: string;
+  lc?: number;
+  lu?: number;
+}
+
+function rowTime(item: HistoryRow): number {
+  if (typeof item.lu === "number") {
+    return item.lu * 1000;
+  }
+  if (typeof item.lc === "number") {
+    return item.lc * 1000;
+  }
+  return Date.parse(item.last_updated ?? item.last_changed ?? "") || 0;
+}
+
+function rowState(item: HistoryRow): string {
+  return String(item.s ?? item.state ?? "");
+}
+
+function rowAttributes(item: HistoryRow): Record<string, unknown> {
+  return item.a ?? item.attributes ?? {};
+}
+
+function bucketHistory(samples: WindSample[]): WindSample[] {
+  if (samples.length < 2) {
+    return samples;
+  }
+  const buckets = new Map<number, WindSample>();
+  for (const sample of samples) {
+    buckets.set(Math.floor(sample.time / HISTORY_BUCKET_MS), sample);
+  }
+  return [...buckets.values()];
 }
 
 function nearestSpeed(
@@ -393,6 +432,53 @@ function nearestSpeed(
   return bestDelta <= 10 * 60_000 ? best.kmh : null;
 }
 
+async function loadHistorySeries(
+  hass: HomeAssistant,
+  ids: string[],
+  start: string,
+  weather: boolean,
+): Promise<Record<string, HistoryRow[]>> {
+  if (hass.callWS) {
+    const result = await hass.callWS<
+      Record<string, HistoryRow[]> & { result?: Record<string, HistoryRow[]> }
+    >({
+      type: "history/history_during_period",
+      start_time: start,
+      entity_ids: ids,
+      minimal_response: !weather,
+      no_attributes: !weather,
+      significant_changes_only: false,
+    });
+    if (result?.result) {
+      return result.result;
+    }
+    return result ?? {};
+  }
+  if (!hass.callApi) {
+    return {};
+  }
+  const path =
+    `history/period/${encodeURIComponent(start)}` +
+    `?filter_entity_id=${encodeURIComponent(ids.join(","))}` +
+    (weather ? "" : "&minimal_response&no_attributes") +
+    "&significant_changes_only=0";
+  const result = await hass.callApi<HistoryRow[][]>("GET", path);
+  const series: Record<string, HistoryRow[]> = {};
+  for (const rows of result ?? []) {
+    const entityId = rows[0]?.entity_id;
+    if (entityId) {
+      series[entityId] = rows;
+    }
+  }
+  if (!series[ids[0]] && result?.[0]) {
+    series[ids[0]] = result[0];
+  }
+  if (ids[1] && !series[ids[1]] && result?.[1]) {
+    series[ids[1]] = result[1];
+  }
+  return series;
+}
+
 export async function fetchWindHistory(
   hass: HomeAssistant,
   directionId: string,
@@ -400,67 +486,58 @@ export async function fetchWindHistory(
   minutes: number,
   speedUnitNative: string,
 ): Promise<WindSample[]> {
-  if (!hass.callApi) {
-    return [];
-  }
   const ids = [...new Set([directionId, speedId].filter(Boolean))] as string[];
   const start = new Date(Date.now() - minutes * 60_000).toISOString();
   const weather = directionId.startsWith("weather.");
-  const path =
-    `history/period/${encodeURIComponent(start)}` +
-    `?filter_entity_id=${encodeURIComponent(ids.join(","))}` +
-    (weather ? "" : "&minimal_response&no_attributes") +
-    "&significant_changes_only=0";
   try {
-    const result = await hass.callApi<HassEntity[][]>("GET", path);
+    const series = await loadHistorySeries(hass, ids, start, weather);
     if (weather) {
-      const series = result?.[0] ?? [];
-      return series
+      const rows = series[directionId] ?? Object.values(series)[0] ?? [];
+      return bucketHistory(
+        rows
+          .map((item) => {
+            const attributes = rowAttributes(item);
+            const direction = parseBearing(attributes.wind_bearing);
+            const speed = parseNumber(attributes.wind_speed);
+            const unit = String(attributes.wind_speed_unit ?? speedUnitNative);
+            if (direction === null) {
+              return null;
+            }
+            return {
+              time: rowTime(item),
+              direction,
+              speedKmh: speed === null ? null : toKmh(speed, unit),
+            };
+          })
+          .filter((item): item is WindSample => item !== null),
+      );
+    }
+
+    const directionSeries = series[directionId] ?? [];
+    const speedSeries = (speedId && series[speedId]) || [];
+    const speeds = speedSeries
+      .map((item) => {
+        const value = parseNumber(rowState(item));
+        const kmh = value === null ? null : toKmh(value, speedUnitNative);
+        return kmh === null ? null : { time: rowTime(item), kmh };
+      })
+      .filter((item): item is { time: number; kmh: number } => item !== null);
+
+    return bucketHistory(
+      directionSeries
         .map((item) => {
-          const direction = parseBearing(item.attributes?.wind_bearing);
-          const speed = parseNumber(item.attributes?.wind_speed);
-          const unit = String(item.attributes?.wind_speed_unit ?? speedUnitNative);
+          const direction = parseBearing(rowState(item));
           if (direction === null) {
             return null;
           }
           return {
-            time: sampleTime(item),
+            time: rowTime(item),
             direction,
-            speedKmh: speed === null ? null : toKmh(speed, unit),
+            speedKmh: nearestSpeed(speeds, rowTime(item)),
           };
         })
-        .filter((item): item is WindSample => item !== null);
-    }
-
-    const directionSeries =
-      result?.find((series) => series[0]?.entity_id === directionId) ??
-      result?.[0] ??
-      [];
-    const speedSeries =
-      (speedId &&
-        result?.find((series) => series[0]?.entity_id === speedId)) ||
-      [];
-    const speeds = speedSeries
-      .map((item) => {
-        const value = parseNumber(item.state);
-        const kmh = value === null ? null : toKmh(value, speedUnitNative);
-        return kmh === null ? null : { time: sampleTime(item), kmh };
-      })
-      .filter((item): item is { time: number; kmh: number } => item !== null);
-
-    return directionSeries
-      .map((item) => {
-        const direction = parseBearing(item.state);
-        if (direction === null) {
-          return null;
-        }
-        return {
-          time: sampleTime(item),
-          direction,
-          speedKmh: nearestSpeed(speeds, sampleTime(item)),
-        };
-      })
-      .filter((item): item is WindSample => item !== null);
+        .filter((item): item is WindSample => item !== null),
+    );
   } catch {
     return [];
   }

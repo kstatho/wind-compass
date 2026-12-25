@@ -28,6 +28,7 @@ export interface HomeAssistant {
   ): FormatPart[];
   formatEntityName?(stateObj: HassEntity, name?: unknown): string;
   callApi?<T>(method: string, path: string, data?: unknown): Promise<T>;
+  callWS?<T>(message: Record<string, unknown>): Promise<T>;
 }
 
 export interface WindCompassConfig {
