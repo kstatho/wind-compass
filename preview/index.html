@@ -97,6 +97,18 @@
               device_class: "wind_direction",
             },
           },
+          "weather.home": {
+            entity_id: "weather.home",
+            state: "cloudy",
+            attributes: {
+              friendly_name: "Home",
+              wind_speed: 3,
+              wind_speed_unit: "km/h",
+              wind_bearing: 180,
+              temperature: 4,
+              temperature_unit: "°C",
+            },
+          },
         },
         formatEntityState(stateObj) {
           const unit = stateObj.attributes.unit_of_measurement;
@@ -114,6 +126,32 @@
         },
         formatEntityName(stateObj) {
           return String(stateObj.attributes.friendly_name ?? stateObj.entity_id);
+        },
+        formatEntityAttributeValue(stateObj, attribute) {
+          const value = stateObj.attributes[attribute];
+          const unit =
+            attribute === "wind_speed" || attribute === "wind_gust_speed"
+              ? stateObj.attributes.wind_speed_unit
+              : attribute === "temperature"
+                ? stateObj.attributes.temperature_unit
+                : "";
+          return unit ? `${value} ${unit}` : String(value ?? "—");
+        },
+        formatEntityAttributeValueToParts(stateObj, attribute) {
+          const value = stateObj.attributes[attribute];
+          const unit =
+            attribute === "wind_speed" || attribute === "wind_gust_speed"
+              ? stateObj.attributes.wind_speed_unit
+              : attribute === "temperature"
+                ? stateObj.attributes.temperature_unit
+                : "";
+          return unit
+            ? [
+                { type: "value", value: String(value) },
+                { type: "literal", value: " " },
+                { type: "unit", value: String(unit) },
+              ]
+            : [{ type: "value", value: String(value ?? "—") }];
         },
         async callApi() {
           return [directionHistory, speedHistory];

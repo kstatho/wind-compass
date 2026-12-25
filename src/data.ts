@@ -237,45 +237,16 @@ export function readWind(
       ? config.entity
       : undefined);
   const directionId = config.direction_entity;
+  const weather = weatherId ? hass.states[weatherId] : undefined;
+  const weatherReady = Boolean(weather && !isUnavailable(weather.state));
   const label =
     config.name ??
-    entityLabel(hass, weatherId ?? speedId ?? directionId);
+    entityLabel(hass, speedId ?? directionId ?? weatherId);
 
   const reading = emptyReading(label);
 
-  if (weatherId) {
-    const weather = hass.states[weatherId];
-    if (!weather || isUnavailable(weather.state)) {
-      return reading;
-    }
-    const speed = partsForAttribute(hass, weather, "wind_speed");
-    const nativeUnit =
-      speed.unit || String(weather.attributes.wind_speed_unit ?? "");
-    const direction = parseBearing(weather.attributes.wind_bearing);
-    const gust = partsForAttribute(hass, weather, "wind_gust_speed");
-    reading.available = speed.numeric !== null || direction !== null;
-    applySpeedUnit(
-      reading,
-      speed.numeric,
-      nativeUnit,
-      speed.value,
-      config.speed_unit,
-    );
-    reading.direction = direction;
-    reading.cardinal = direction === null ? "—" : cardinalFromDegrees(direction);
-    applyGustUnit(
-      reading,
-      gust.numeric,
-      gust.unit || nativeUnit,
-      gust.numeric === null ? null : `${gust.value} ${gust.unit}`.trim(),
-      config.speed_unit,
-    );
-    reading.primaryEntityId = weatherId;
-    reading.directionEntityId = weatherId;
-    reading.speedEntityId = weatherId;
-  } else {
-    const speedObj = speedId ? hass.states[speedId] : undefined;
-    const directionObj = directionId ? hass.states[directionId] : undefined;
+  if (speedId) {
+    const speedObj = hass.states[speedId];
     if (speedObj && !isUnavailable(speedObj.state)) {
       const speed = partsForState(hass, speedObj);
       applySpeedUnit(
@@ -286,9 +257,27 @@ export function readWind(
         config.speed_unit,
       );
       reading.available = true;
-      reading.primaryEntityId = speedId ?? null;
-      reading.speedEntityId = speedId ?? null;
+      reading.primaryEntityId = speedId;
+      reading.speedEntityId = speedId;
     }
+  } else if (weatherReady && weather) {
+    const speed = partsForAttribute(hass, weather, "wind_speed");
+    const nativeUnit =
+      speed.unit || String(weather.attributes.wind_speed_unit ?? "");
+    applySpeedUnit(
+      reading,
+      speed.numeric,
+      nativeUnit,
+      speed.value,
+      config.speed_unit,
+    );
+    reading.available = speed.numeric !== null;
+    reading.primaryEntityId = weatherId ?? null;
+    reading.speedEntityId = weatherId ?? null;
+  }
+
+  if (directionId) {
+    const directionObj = hass.states[directionId];
     if (directionObj && !isUnavailable(directionObj.state)) {
       reading.direction = parseBearing(directionObj.state);
       reading.cardinal =
@@ -296,9 +285,16 @@ export function readWind(
           ? String(directionObj.state)
           : cardinalFromDegrees(reading.direction);
       reading.available = true;
-      reading.directionEntityId = directionId ?? null;
-      reading.primaryEntityId ??= directionId ?? null;
+      reading.directionEntityId = directionId;
+      reading.primaryEntityId ??= directionId;
     }
+  } else if (weatherReady && weather) {
+    const direction = parseBearing(weather.attributes.wind_bearing);
+    reading.direction = direction;
+    reading.cardinal = direction === null ? "—" : cardinalFromDegrees(direction);
+    reading.available = reading.available || direction !== null;
+    reading.directionEntityId = weatherId ?? null;
+    reading.primaryEntityId ??= weatherId ?? null;
   }
 
   if (config.gust_entity) {
@@ -313,6 +309,17 @@ export function readWind(
         config.speed_unit,
       );
     }
+  } else if (weatherReady && weather) {
+    const gust = partsForAttribute(hass, weather, "wind_gust_speed");
+    const nativeUnit =
+      gust.unit || String(weather.attributes.wind_speed_unit ?? reading.speedUnitNative);
+    applyGustUnit(
+      reading,
+      gust.numeric,
+      nativeUnit,
+      gust.numeric === null ? null : `${gust.value} ${gust.unit}`.trim(),
+      config.speed_unit,
+    );
   }
 
   const temperatureId =
@@ -350,18 +357,48 @@ export function findWeatherEntity(ids: string[]): string | undefined {
   return ids.find((id) => id.startsWith("weather."));
 }
 
+function sensorRank(id: string, kind: "speed" | "direction"): number {
+  const name = id.toLowerCase();
+  let score = 0;
+  if (name.includes("gust") || name.includes("lull") || name.includes("cardinal")) {
+    score -= 40;
+  }
+  if (name.includes("avg") || name.includes("average")) {
+    score -= 20;
+  }
+  if (kind === "speed" && name.includes("wind_speed")) {
+    score += 10;
+  }
+  if (kind === "direction" && name.includes("wind_direction")) {
+    score += 10;
+  }
+  return score;
+}
+
 export function findSensor(
   hass: HomeAssistant | undefined,
   ids: string[],
   deviceClass: string,
   nameHint: string,
 ): string | undefined {
-  const byClass = ids.find((id) => {
-    const entity = hass?.states[id];
-    return entity?.attributes.device_class === deviceClass;
-  });
-  if (byClass) {
-    return byClass;
+  const kind = deviceClass === "wind_direction" || nameHint.includes("direction")
+    ? "direction"
+    : "speed";
+  const ranked = ids
+    .filter((id) => {
+      const entity = hass?.states[id];
+      if (entity?.attributes.device_class === deviceClass) {
+        return true;
+      }
+      return (
+        !entity &&
+        id.startsWith("sensor.") &&
+        id.toLowerCase().includes(nameHint)
+      );
+    })
+    .sort((left, right) => sensorRank(right, kind) - sensorRank(left, kind));
+  if (ranked[0]) {
+    return ranked[0];
   }
   return ids.find(
     (id) =>

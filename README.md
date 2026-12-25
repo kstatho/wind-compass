@@ -4,7 +4,7 @@ A dashboard card that shows wind speed and the direction the wind is coming from
 
 ![Wind Compass card showing 16 km/h from the north](images/wind-compass.png)
 
-The card reads a weather entity, or a pair of wind speed and wind direction sensors. The last day of wind is drawn as a rose: longer petals mean the wind came from that direction more often, and brighter petals mean it was stronger. You can choose the speed unit in the card editor.
+The card reads wind speed and direction sensors when you set them. A weather entity can fill any wind value you leave empty. The last day of wind is drawn as a rose: longer petals mean the wind came from that direction more often, and brighter petals mean it was stronger. You can choose the speed unit in the card editor.
 
 ## Install
 
@@ -46,9 +46,9 @@ speed_unit: km/h
 
 | Option | Description |
 | --- | --- |
-| `entity` | Weather entity. Uses `wind_speed`, `wind_bearing`, `wind_gust_speed`, and `temperature`. |
-| `speed_entity` | Wind speed sensor. Use with `direction_entity`. |
-| `direction_entity` | Wind direction sensor, in degrees. |
+| `entity` | Weather entity. Used for a wind value only when the matching sensor is not set. |
+| `speed_entity` | Wind speed sensor. Takes priority over the weather entity. |
+| `direction_entity` | Wind direction sensor, in degrees. Takes priority over the weather entity. |
 | `gust_entity` | Optional gust sensor. |
 | `temperature_entity` | Optional temperature sensor or weather entity. |
 | `name` | Accessible name for the card. |

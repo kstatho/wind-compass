@@ -1,3 +1,4 @@
+import { findSensor } from "./data";
 import { WindCompassCard } from "./wind-compass-card";
 import type { HomeAssistant } from "./types";
 
@@ -13,28 +14,32 @@ window.customCards.push({
   preview: true,
   documentationURL: "https://github.com/kstatho/wind-compass",
   getEntitySuggestion: (hass: HomeAssistant, entityId: string) => {
+    const ids = Object.keys(hass.states);
+    const speed =
+      entityId.startsWith("sensor.") &&
+      hass.states[entityId]?.attributes.device_class === "wind_speed"
+        ? entityId
+        : findSensor(hass, ids, "wind_speed", "wind_speed") ??
+          findSensor(hass, ids, "wind_speed", "speed");
+    const direction =
+      entityId.startsWith("sensor.") &&
+      hass.states[entityId]?.attributes.device_class === "wind_direction"
+        ? entityId
+        : findSensor(hass, ids, "wind_direction", "wind_direction") ??
+          findSensor(hass, ids, "wind_direction", "direction");
     if (entityId.startsWith("weather.")) {
       return {
-        config: { type: "custom:wind-compass", entity: entityId },
+        config: {
+          type: "custom:wind-compass",
+          entity: entityId,
+          speed_entity: speed,
+          direction_entity: direction,
+        },
       };
     }
     const entity = hass.states[entityId];
     const deviceClass = entity?.attributes.device_class;
     if (deviceClass === "wind_speed" || deviceClass === "wind_direction") {
-      const ids = Object.keys(hass.states);
-      const speed =
-        deviceClass === "wind_speed"
-          ? entityId
-          : ids.find(
-              (id) => hass.states[id]?.attributes.device_class === "wind_speed",
-            );
-      const direction =
-        deviceClass === "wind_direction"
-          ? entityId
-          : ids.find(
-              (id) =>
-                hass.states[id]?.attributes.device_class === "wind_direction",
-            );
       if (speed && direction) {
         return {
           config: {
