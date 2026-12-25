@@ -1,0 +1,490 @@
+import {
+  CARDINAL_TO_DEG,
+  CARDINALS_16,
+  type HassEntity,
+  type HomeAssistant,
+  type RoseSector,
+  type WindCompassConfig,
+  type WindReading,
+  type WindSample,
+} from "./types";
+import {
+  convertTemperature,
+  formatSpeed,
+  fromKmh,
+  toKmh,
+  type SpeedUnit,
+  type TemperatureUnit,
+} from "./units";
+
+const UNAVAILABLE = new Set(["unknown", "unavailable", "none", ""]);
+
+export function isUnavailable(state: string | undefined): boolean {
+  return state === undefined || UNAVAILABLE.has(state.toLowerCase());
+}
+
+export function normalizeDegrees(value: number): number {
+  return ((value % 360) + 360) % 360;
+}
+
+export function parseBearing(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return normalizeDegrees(value);
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || UNAVAILABLE.has(trimmed.toLowerCase())) {
+    return null;
+  }
+  const numeric = Number(trimmed.replace("°", ""));
+  if (Number.isFinite(numeric)) {
+    return normalizeDegrees(numeric);
+  }
+  return CARDINAL_TO_DEG[trimmed.toUpperCase()] ?? null;
+}
+
+export function cardinalFromDegrees(degrees: number): string {
+  const index = Math.round(normalizeDegrees(degrees) / 22.5) % 16;
+  return CARDINALS_16[index];
+}
+
+export function parseNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value !== "string" || isUnavailable(value)) {
+    return null;
+  }
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function partsForState(
+  hass: HomeAssistant,
+  stateObj: HassEntity,
+): { value: string; unit: string } {
+  const parts = hass.formatEntityStateToParts?.(stateObj);
+  if (parts?.length) {
+    const value = parts
+      .filter((part) => part.type === "value")
+      .map((part) => part.value)
+      .join("");
+    const unit = parts
+      .filter((part) => part.type === "unit")
+      .map((part) => part.value)
+      .join("");
+    if (value) {
+      return { value, unit };
+    }
+  }
+  const formatted = hass.formatEntityState(stateObj);
+  const unit = String(stateObj.attributes.unit_of_measurement ?? "");
+  if (unit && formatted.endsWith(unit)) {
+    return { value: formatted.slice(0, -unit.length).trim(), unit };
+  }
+  return { value: formatted, unit };
+}
+
+function partsForAttribute(
+  hass: HomeAssistant,
+  stateObj: HassEntity,
+  attribute: string,
+): { value: string; unit: string; numeric: number | null } {
+  const raw = stateObj.attributes[attribute];
+  const numeric = parseNumber(raw);
+  const parts = hass.formatEntityAttributeValueToParts?.(stateObj, attribute);
+  if (parts?.length) {
+    const value = parts
+      .filter((part) => part.type === "value")
+      .map((part) => part.value)
+      .join("");
+    const unit = parts
+      .filter((part) => part.type === "unit")
+      .map((part) => part.value)
+      .join("");
+    if (value) {
+      return { value, unit, numeric };
+    }
+  }
+  const formatted =
+    hass.formatEntityAttributeValue?.(stateObj, attribute) ??
+    (numeric === null ? "—" : String(numeric));
+  return { value: formatted, unit: "", numeric };
+}
+
+function entityLabel(hass: HomeAssistant, entityId: string | undefined): string {
+  if (!entityId) {
+    return "Wind";
+  }
+  const stateObj = hass.states[entityId];
+  if (!stateObj) {
+    return entityId;
+  }
+  return (
+    hass.formatEntityName?.(stateObj) ??
+    String(stateObj.attributes.friendly_name ?? entityId)
+  );
+}
+
+function emptyReading(label: string): WindReading {
+  return {
+    available: false,
+    speed: null,
+    speedText: "—",
+    unit: "",
+    direction: null,
+    cardinal: "—",
+    gust: null,
+    gustText: null,
+    temperature: null,
+    temperatureText: null,
+    temperatureUnit: null,
+    primaryEntityId: null,
+    directionEntityId: null,
+    speedEntityId: null,
+    speedUnitNative: "",
+    label,
+  };
+}
+
+function applySpeedUnit(
+  reading: WindReading,
+  nativeSpeed: number | null,
+  nativeUnit: string,
+  nativeText: string,
+  wanted: WindCompassConfig["speed_unit"],
+): void {
+  reading.speed = nativeSpeed;
+  reading.speedUnitNative = nativeUnit;
+  if (nativeSpeed === null) {
+    reading.speedText = "—";
+    reading.unit = wanted && wanted !== "auto" ? wanted : nativeUnit;
+    return;
+  }
+  if (!wanted || wanted === "auto") {
+    reading.speedText = nativeText;
+    reading.unit = nativeUnit;
+    return;
+  }
+  const kmh = toKmh(nativeSpeed, nativeUnit);
+  if (kmh === null) {
+    reading.speedText = nativeText;
+    reading.unit = nativeUnit;
+    return;
+  }
+  const converted = fromKmh(kmh, wanted);
+  reading.speed = converted;
+  reading.speedText = formatSpeed(converted, wanted);
+  reading.unit = wanted;
+}
+
+function applyGustUnit(
+  reading: WindReading,
+  nativeGust: number | null,
+  nativeUnit: string,
+  nativeText: string | null,
+  wanted: WindCompassConfig["speed_unit"],
+): void {
+  reading.gust = nativeGust;
+  if (nativeGust === null) {
+    reading.gustText = null;
+    return;
+  }
+  if (!wanted || wanted === "auto") {
+    reading.gustText = nativeText;
+    return;
+  }
+  const kmh = toKmh(nativeGust, nativeUnit);
+  if (kmh === null) {
+    reading.gustText = nativeText;
+    return;
+  }
+  const converted = fromKmh(kmh, wanted as SpeedUnit);
+  reading.gust = converted;
+  reading.gustText = `${formatSpeed(converted, wanted)} ${wanted}`;
+}
+
+function applyTemperatureUnit(
+  reading: WindReading,
+  nativeTemp: number | null,
+  nativeUnit: string,
+  nativeText: string | null,
+  wanted: WindCompassConfig["temperature_unit"],
+): void {
+  reading.temperature = nativeTemp;
+  reading.temperatureUnit = nativeUnit || null;
+  reading.temperatureText = nativeText;
+  if (nativeTemp === null || !wanted || wanted === "auto") {
+    return;
+  }
+  const converted = convertTemperature(nativeTemp, nativeUnit, wanted as TemperatureUnit);
+  reading.temperature = converted;
+  reading.temperatureText = String(Math.round(converted));
+  reading.temperatureUnit = wanted;
+}
+
+export function readWind(
+  hass: HomeAssistant,
+  config: WindCompassConfig,
+): WindReading {
+  const weatherId = config.entity?.startsWith("weather.")
+    ? config.entity
+    : undefined;
+  const speedId = config.speed_entity ??
+    (config.entity && !config.entity.startsWith("weather.")
+      ? config.entity
+      : undefined);
+  const directionId = config.direction_entity;
+  const label =
+    config.name ??
+    entityLabel(hass, weatherId ?? speedId ?? directionId);
+
+  const reading = emptyReading(label);
+
+  if (weatherId) {
+    const weather = hass.states[weatherId];
+    if (!weather || isUnavailable(weather.state)) {
+      return reading;
+    }
+    const speed = partsForAttribute(hass, weather, "wind_speed");
+    const nativeUnit =
+      speed.unit || String(weather.attributes.wind_speed_unit ?? "");
+    const direction = parseBearing(weather.attributes.wind_bearing);
+    const gust = partsForAttribute(hass, weather, "wind_gust_speed");
+    reading.available = speed.numeric !== null || direction !== null;
+    applySpeedUnit(
+      reading,
+      speed.numeric,
+      nativeUnit,
+      speed.value,
+      config.speed_unit,
+    );
+    reading.direction = direction;
+    reading.cardinal = direction === null ? "—" : cardinalFromDegrees(direction);
+    applyGustUnit(
+      reading,
+      gust.numeric,
+      gust.unit || nativeUnit,
+      gust.numeric === null ? null : `${gust.value} ${gust.unit}`.trim(),
+      config.speed_unit,
+    );
+    reading.primaryEntityId = weatherId;
+    reading.directionEntityId = weatherId;
+    reading.speedEntityId = weatherId;
+  } else {
+    const speedObj = speedId ? hass.states[speedId] : undefined;
+    const directionObj = directionId ? hass.states[directionId] : undefined;
+    if (speedObj && !isUnavailable(speedObj.state)) {
+      const speed = partsForState(hass, speedObj);
+      applySpeedUnit(
+        reading,
+        parseNumber(speedObj.state),
+        speed.unit,
+        speed.value,
+        config.speed_unit,
+      );
+      reading.available = true;
+      reading.primaryEntityId = speedId ?? null;
+      reading.speedEntityId = speedId ?? null;
+    }
+    if (directionObj && !isUnavailable(directionObj.state)) {
+      reading.direction = parseBearing(directionObj.state);
+      reading.cardinal =
+        reading.direction === null
+          ? String(directionObj.state)
+          : cardinalFromDegrees(reading.direction);
+      reading.available = true;
+      reading.directionEntityId = directionId ?? null;
+      reading.primaryEntityId ??= directionId ?? null;
+    }
+  }
+
+  if (config.gust_entity) {
+    const gustObj = hass.states[config.gust_entity];
+    if (gustObj && !isUnavailable(gustObj.state)) {
+      const gust = partsForState(hass, gustObj);
+      applyGustUnit(
+        reading,
+        parseNumber(gustObj.state),
+        gust.unit,
+        `${gust.value} ${gust.unit}`.trim(),
+        config.speed_unit,
+      );
+    }
+  }
+
+  const temperatureId =
+    config.temperature_entity ??
+    (weatherId ? weatherId : undefined);
+  if (temperatureId) {
+    const tempObj = hass.states[temperatureId];
+    if (tempObj && !isUnavailable(tempObj.state)) {
+      if (temperatureId.startsWith("weather.")) {
+        const temp = partsForAttribute(hass, tempObj, "temperature");
+        applyTemperatureUnit(
+          reading,
+          temp.numeric,
+          temp.unit || String(tempObj.attributes.temperature_unit ?? ""),
+          temp.numeric === null ? null : temp.value,
+          config.temperature_unit,
+        );
+      } else {
+        const temp = partsForState(hass, tempObj);
+        applyTemperatureUnit(
+          reading,
+          parseNumber(tempObj.state),
+          temp.unit,
+          temp.value,
+          config.temperature_unit,
+        );
+      }
+    }
+  }
+
+  return reading;
+}
+
+export function findWeatherEntity(ids: string[]): string | undefined {
+  return ids.find((id) => id.startsWith("weather."));
+}
+
+export function findSensor(
+  hass: HomeAssistant | undefined,
+  ids: string[],
+  deviceClass: string,
+  nameHint: string,
+): string | undefined {
+  const byClass = ids.find((id) => {
+    const entity = hass?.states[id];
+    return entity?.attributes.device_class === deviceClass;
+  });
+  if (byClass) {
+    return byClass;
+  }
+  return ids.find(
+    (id) =>
+      id.startsWith("sensor.") &&
+      id.toLowerCase().includes(nameHint),
+  );
+}
+
+function sampleTime(item: HassEntity): number {
+  return Date.parse(item.last_changed ?? item.last_updated ?? "") || 0;
+}
+
+function nearestSpeed(
+  speeds: Array<{ time: number; kmh: number }>,
+  time: number,
+): number | null {
+  if (!speeds.length) {
+    return null;
+  }
+  let best = speeds[0];
+  let bestDelta = Math.abs(best.time - time);
+  for (const speed of speeds) {
+    const delta = Math.abs(speed.time - time);
+    if (delta < bestDelta) {
+      best = speed;
+      bestDelta = delta;
+    }
+  }
+  return bestDelta <= 10 * 60_000 ? best.kmh : null;
+}
+
+export async function fetchWindHistory(
+  hass: HomeAssistant,
+  directionId: string,
+  speedId: string | null,
+  minutes: number,
+  speedUnitNative: string,
+): Promise<WindSample[]> {
+  if (!hass.callApi) {
+    return [];
+  }
+  const ids = [...new Set([directionId, speedId].filter(Boolean))] as string[];
+  const start = new Date(Date.now() - minutes * 60_000).toISOString();
+  const weather = directionId.startsWith("weather.");
+  const path =
+    `history/period/${encodeURIComponent(start)}` +
+    `?filter_entity_id=${encodeURIComponent(ids.join(","))}` +
+    (weather ? "" : "&minimal_response&no_attributes") +
+    "&significant_changes_only=0";
+  try {
+    const result = await hass.callApi<HassEntity[][]>("GET", path);
+    if (weather) {
+      const series = result?.[0] ?? [];
+      return series
+        .map((item) => {
+          const direction = parseBearing(item.attributes?.wind_bearing);
+          const speed = parseNumber(item.attributes?.wind_speed);
+          const unit = String(item.attributes?.wind_speed_unit ?? speedUnitNative);
+          if (direction === null) {
+            return null;
+          }
+          return {
+            time: sampleTime(item),
+            direction,
+            speedKmh: speed === null ? null : toKmh(speed, unit),
+          };
+        })
+        .filter((item): item is WindSample => item !== null);
+    }
+
+    const directionSeries =
+      result?.find((series) => series[0]?.entity_id === directionId) ??
+      result?.[0] ??
+      [];
+    const speedSeries =
+      (speedId &&
+        result?.find((series) => series[0]?.entity_id === speedId)) ||
+      [];
+    const speeds = speedSeries
+      .map((item) => {
+        const value = parseNumber(item.state);
+        const kmh = value === null ? null : toKmh(value, speedUnitNative);
+        return kmh === null ? null : { time: sampleTime(item), kmh };
+      })
+      .filter((item): item is { time: number; kmh: number } => item !== null);
+
+    return directionSeries
+      .map((item) => {
+        const direction = parseBearing(item.state);
+        if (direction === null) {
+          return null;
+        }
+        return {
+          time: sampleTime(item),
+          direction,
+          speedKmh: nearestSpeed(speeds, sampleTime(item)),
+        };
+      })
+      .filter((item): item is WindSample => item !== null);
+  } catch {
+    return [];
+  }
+}
+
+export function windRose(samples: WindSample[]): RoseSector[] | null {
+  const sectors = Array.from({ length: 16 }, () => ({ count: 0, speed: 0 }));
+  let total = 0;
+  for (const sample of samples) {
+    if (sample.speedKmh != null && sample.speedKmh < 1) {
+      continue;
+    }
+    const sector =
+      sectors[Math.round(normalizeDegrees(sample.direction) / 22.5) % 16];
+    sector.count += 1;
+    sector.speed += sample.speedKmh ?? 0;
+    total += 1;
+  }
+  if (total < 6) {
+    return null;
+  }
+  const most = Math.max(...sectors.map((sector) => sector.count));
+  return sectors.map((sector) => ({
+    share: sector.count / most,
+    speed: sector.count ? sector.speed / sector.count : 0,
+  }));
+}
