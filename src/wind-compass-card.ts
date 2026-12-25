@@ -35,20 +35,63 @@ const TEMPERATURE_UNIT_OPTIONS = [
   { value: "°F", label: "°F" },
 ];
 
+interface StatesContextEvent extends Event {
+  context?: string;
+  subscribe?: boolean;
+  callback?: (
+    states: HomeAssistant["states"],
+    unsubscribe?: () => void,
+  ) => void;
+}
+
+function withHassStates(
+  hass: HomeAssistant,
+  states: HomeAssistant["states"],
+): HomeAssistant {
+  return Object.defineProperties({} as HomeAssistant, {
+    ...Object.getOwnPropertyDescriptors(hass),
+    states: {
+      value: states,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    },
+  });
+}
+
 export class WindCompassCard extends LitElement {
   static properties = {
-    hass: { attribute: false },
     preview: { type: Boolean },
   };
 
-  hass?: HomeAssistant;
-  preview = false;
+  declare preview: boolean;
 
+  private _hass?: HomeAssistant;
+  private _states?: HomeAssistant["states"];
+  private _unsubscribeStates?: () => void;
+  private _statesRequested = false;
   private _config?: WindCompassConfig;
   private _history: WindSample[] = [];
   private _historyKey = "";
   private _historyTimer?: number;
   private _gradientId = `wc-rose-${Math.random().toString(36).slice(2, 9)}`;
+  private _liveHass?: HomeAssistant;
+  private _liveHassSource?: HomeAssistant;
+  private _liveStatesSource?: HomeAssistant["states"];
+
+  constructor() {
+    super();
+    this.preview = false;
+  }
+
+  get hass(): HomeAssistant | undefined {
+    return this._hass;
+  }
+
+  set hass(hass: HomeAssistant | undefined) {
+    this._hass = hass;
+    this.requestUpdate();
+  }
 
   static getStubConfig(
     hass: HomeAssistant,
@@ -208,15 +251,20 @@ export class WindCompassCard extends LitElement {
     };
     this._historyKey = "";
     this._scheduleHistory();
+    this.requestUpdate();
   }
 
   connectedCallback(): void {
     super.connectedCallback();
+    this._subscribeStates();
     this._scheduleHistory();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._unsubscribeStates?.();
+    this._unsubscribeStates = undefined;
+    this._statesRequested = false;
     if (this._historyTimer) {
       window.clearTimeout(this._historyTimer);
     }
@@ -239,15 +287,93 @@ export class WindCompassCard extends LitElement {
     this._scheduleHistory();
   }
 
+  private _subscribeStates(): void {
+    if (this._statesRequested) {
+      return;
+    }
+    this._statesRequested = true;
+    const event = new CustomEvent("context-request", {
+      bubbles: true,
+      composed: true,
+    }) as StatesContextEvent;
+    event.context = "states";
+    event.subscribe = true;
+    event.callback = (states, unsubscribe) => {
+      if (this._unsubscribeStates && unsubscribe && this._unsubscribeStates !== unsubscribe) {
+        this._unsubscribeStates();
+      }
+      this._unsubscribeStates = unsubscribe;
+      if (!states) {
+        return;
+      }
+      const changed = this._watchedStatesChanged(states);
+      this._states = states;
+      if (changed) {
+        this.requestUpdate();
+      }
+    };
+    this.dispatchEvent(event);
+  }
+
+  private _watchedIds(): string[] {
+    if (!this._config) {
+      return [];
+    }
+    return [
+      this._config.entity,
+      this._config.speed_entity,
+      this._config.direction_entity,
+      this._config.gust_entity,
+      this._config.temperature_entity,
+    ].filter((id): id is string => Boolean(id));
+  }
+
+  private _watchedStatesChanged(states: HomeAssistant["states"]): boolean {
+    if (!this._states) {
+      return true;
+    }
+    return this._watchedIds().some((id) => {
+      const previous = this._states?.[id];
+      const next = states[id];
+      return (
+        previous !== next ||
+        previous?.state !== next?.state ||
+        previous?.last_updated !== next?.last_updated
+      );
+    });
+  }
+
+  private _currentHass(): HomeAssistant | undefined {
+    if (!this._hass) {
+      return undefined;
+    }
+    if (!this._states) {
+      return this._hass;
+    }
+    if (
+      this._liveHass &&
+      this._liveHassSource === this._hass &&
+      this._liveStatesSource === this._states
+    ) {
+      return this._liveHass;
+    }
+    this._liveHassSource = this._hass;
+    this._liveStatesSource = this._states;
+    this._liveHass = withHassStates(this._hass, this._states);
+    return this._liveHass;
+  }
+
   private _reading(): WindReading | null {
-    if (!this._config || !this.hass) {
+    const hass = this._currentHass();
+    if (!this._config || !hass) {
       return null;
     }
-    return readWind(this.hass, this._config);
+    return readWind(hass, this._config);
   }
 
   private _scheduleHistory(): void {
-    if (!this._config || !this.hass || this._config.show_history === false) {
+    const hass = this._currentHass();
+    if (!this._config || !hass || this._config.show_history === false) {
       this._history = [];
       return;
     }
@@ -282,11 +408,12 @@ export class WindCompassCard extends LitElement {
     minutes: number,
     speedUnitNative: string,
   ): Promise<void> {
-    if (!this.hass) {
+    const hass = this._currentHass();
+    if (!hass) {
       return;
     }
     const samples = await fetchWindHistory(
-      this.hass,
+      hass,
       directionId,
       speedId,
       minutes,

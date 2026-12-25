@@ -5,8 +5,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=esm --target=es2022 --minify --outfile=dist/wind-compass.js",
-    "watch": "esbuild src/index.ts --bundle --format=esm --target=es2022 --outfile=dist/wind-compass.js --watch",
+    "build": "esbuild src/index.ts --bundle --format=esm --target=es2022 --tsconfig=tsconfig.json --minify --outfile=dist/wind-compass.js",
+    "watch": "esbuild src/index.ts --bundle --format=esm --target=es2022 --tsconfig=tsconfig.json --outfile=dist/wind-compass.js --watch",
     "preview": "python3 -m http.server 4173"
   },
   "dependencies": {
