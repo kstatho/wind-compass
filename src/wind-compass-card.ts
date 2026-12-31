@@ -7,11 +7,13 @@ import {
   windRose,
 } from "./data";
 import {
+  needleTransform,
   renderCardinals,
   renderNeedle,
   renderRose,
   renderTicks,
 } from "./compass";
+import { NeedleMotion } from "./motion";
 import type {
   HomeAssistant,
   WindCompassConfig,
@@ -34,6 +36,9 @@ const TEMPERATURE_UNIT_OPTIONS = [
   { value: "°C", label: "°C" },
   { value: "°F", label: "°F" },
 ];
+
+// Tallest the card grows when its height follows its content.
+const MAX_AUTO_HEIGHT = 380;
 
 interface StatesContextEvent extends Event {
   context?: string;
@@ -78,9 +83,11 @@ export class WindCompassCard extends LitElement {
   private _liveHass?: HomeAssistant;
   private _liveHassSource?: HomeAssistant;
   private _liveStatesSource?: HomeAssistant["states"];
-  private _fitObserver?: ResizeObserver;
-  private _styleObserver?: MutationObserver;
-  private _fitting = false;
+  private _needle = new NeedleMotion((angle) => {
+    this.renderRoot
+      .querySelector(".wc-arrow")
+      ?.setAttribute("transform", needleTransform(angle));
+  });
 
   constructor() {
     super();
@@ -265,20 +272,6 @@ export class WindCompassCard extends LitElement {
     super.connectedCallback();
     this._subscribeStates();
     this._scheduleHistory();
-    this._fitObserver = new ResizeObserver(() => this._fitCompass());
-    this._fitObserver.observe(this);
-    this._styleObserver = new MutationObserver(() => this._fitCompass());
-    this._styleObserver.observe(this, {
-      attributes: true,
-      attributeFilter: ["style", "class"],
-    });
-    if (this.parentElement) {
-      this._fitObserver.observe(this.parentElement);
-      this._styleObserver.observe(this.parentElement, {
-        attributes: true,
-        attributeFilter: ["style", "class"],
-      });
-    }
   }
 
   disconnectedCallback(): void {
@@ -286,10 +279,7 @@ export class WindCompassCard extends LitElement {
     this._unsubscribeStates?.();
     this._unsubscribeStates = undefined;
     this._statesRequested = false;
-    this._fitObserver?.disconnect();
-    this._fitObserver = undefined;
-    this._styleObserver?.disconnect();
-    this._styleObserver = undefined;
+    this._needle.stop();
     if (this._historyTimer) {
       window.clearTimeout(this._historyTimer);
     }
@@ -300,7 +290,7 @@ export class WindCompassCard extends LitElement {
     if (!width) {
       return 5;
     }
-    return Math.max(3, Math.round(width / 50));
+    return Math.max(3, Math.round(Math.min(width, MAX_AUTO_HEIGHT) / 50));
   }
 
   getGridOptions() {
@@ -313,35 +303,7 @@ export class WindCompassCard extends LitElement {
 
   protected updated(): void {
     this._scheduleHistory();
-    this._fitCompass();
-  }
-
-  private _fitCompass(): void {
-    const fit = this.renderRoot.querySelector<HTMLElement>(".compass-fit");
-    if (!fit) {
-      return;
-    }
-    const width = this.getBoundingClientRect().width;
-    if (!width || this._fitting) {
-      return;
-    }
-    this._fitting = true;
-    fit.style.width = "";
-    fit.style.height = "";
-    const laidOutWidth = this.getBoundingClientRect().width || width;
-    const natural = Math.max(0, laidOutWidth - 16);
-    fit.style.width = `${natural}px`;
-    fit.style.height = `${natural}px`;
-    const height = this.getBoundingClientRect().height;
-    if (height > 40 && height + 1 < laidOutWidth) {
-      const size = Math.max(0, height - 16);
-      fit.style.width = `${size}px`;
-      fit.style.height = `${size}px`;
-    } else {
-      fit.style.width = "";
-      fit.style.height = "";
-    }
-    this._fitting = false;
+    this._needle.set(this._reading()?.direction ?? null);
   }
 
   private _subscribeStates(): void {
@@ -519,6 +481,7 @@ export class WindCompassCard extends LitElement {
           aria-label=${aria}
           @click=${this._openMoreInfo}
         >
+          <div class="compass-sizer"></div>
           <div class="compass-fit">
             <svg viewBox="0 0 400 400" role="img" aria-hidden="true">
               <circle class="wc-bezel" cx="200" cy="200" r="192"></circle>
@@ -542,34 +505,43 @@ export class WindCompassCard extends LitElement {
       height: 100%;
     }
     ha-card {
+      display: block;
       height: 100%;
       min-height: 0;
+      box-sizing: border-box;
       overflow: hidden;
       background: var(--ha-card-background, var(--card-background-color, #090c09));
     }
     .compass-button {
-      display: grid;
-      place-items: center;
+      position: relative;
+      display: block;
       width: 100%;
       height: 100%;
       min-height: 0;
       margin: 0;
-      padding: 8px;
+      padding: 0;
       border: 0;
       background: transparent;
       color: inherit;
       cursor: pointer;
       box-sizing: border-box;
+      overflow: hidden;
     }
     .compass-button:focus-visible {
       outline: 2px solid #f08a4b;
       outline-offset: -4px;
     }
-    .compass-fit {
+    /* Gives the card its height when the layout leaves that open. */
+    .compass-sizer {
       width: 100%;
-      max-width: 100%;
       aspect-ratio: 1;
-      height: auto;
+      max-height: ${MAX_AUTO_HEIGHT}px;
+    }
+    /* The square drawing is centered in this inset area, so the compass
+       keeps a margin on every side whatever shape the card has. */
+    .compass-fit {
+      position: absolute;
+      inset: 8%;
     }
     svg {
       display: block;
@@ -620,8 +592,18 @@ export class WindCompassCard extends LitElement {
       stroke-width: 5;
       stroke-linecap: round;
     }
-    .wc-arrow {
-      transition: transform 600ms ease;
+    .wc-rose {
+      animation: wc-fade-in 600ms ease-out;
+    }
+    @keyframes wc-fade-in {
+      from {
+        opacity: 0;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wc-rose {
+        animation: none;
+      }
     }
     .wc-rose + .wc-ticks + .wc-arrow polygon,
     .wc-rose + .wc-ticks + .wc-arrow circle {

@@ -1,5 +1,4 @@
 import { svg, type SVGTemplateResult } from "lit";
-import { normalizeDegrees } from "./data";
 
 const C = 200;
 const RIM = 184;
@@ -109,13 +108,17 @@ export function renderRose(
   `;
 }
 
+export function needleTransform(angle: number): string {
+  return `rotate(${angle.toFixed(2)} ${C} ${C})`;
+}
+
 export function renderNeedle(direction: number | null): SVGTemplateResult {
   if (direction === null) {
     return svg``;
   }
   const head = 124;
   return svg`
-    <g class="wc-arrow" transform=${`rotate(${Math.round(normalizeDegrees(direction))} ${C} ${C})`}>
+    <g class="wc-arrow">
       <polygon points="${C - 16},${C - head + 16} ${C + 16},${C - head + 16} ${C},${C - head - 16}"></polygon>
       <line x1=${C} y1=${C - head + 16} x2=${C} y2=${C - head + 28}></line>
       <circle cx=${C} cy=${C + head} r="10"></circle>

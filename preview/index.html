@@ -24,10 +24,11 @@
       .stage {
         width: min(420px, 92vw);
       }
-      ha-card {
-        display: block;
+      wind-compass {
+        --ha-card-background: #141814;
         border-radius: 12px;
-        background: #090c09;
+        box-shadow: 0 0 0 1px rgba(226, 233, 210, 0.2);
+        overflow: hidden;
       }
       .units {
         display: flex;
@@ -55,7 +56,7 @@
       <wind-compass></wind-compass>
     </div>
     <script type="module">
-      import "/dist/wind-compass.js";
+      await import(`/dist/wind-compass.js?v=${Date.now()}`);
 
       const now = Date.now();
       const directionHistory = [];
@@ -174,7 +175,7 @@
           history_minutes: 1440,
         });
         card.hass = hass;
-        unitBar.querySelectorAll("button").forEach((button) => {
+        unitBar.querySelectorAll("button[data-unit]").forEach((button) => {
           button.classList.toggle("active", button.dataset.unit === speedUnit);
         });
       }
@@ -190,6 +191,34 @@
         });
         unitBar.append(button);
       }
+
+      const live = document.createElement("button");
+      live.type = "button";
+      live.textContent = "Live wind";
+      let liveTimer;
+      let bearing = 0;
+      live.addEventListener("click", () => {
+        if (liveTimer) {
+          clearInterval(liveTimer);
+          liveTimer = undefined;
+          live.classList.remove("active");
+          return;
+        }
+        live.classList.add("active");
+        const update = () => {
+          bearing = (bearing + (Math.random() - 0.5) * 90 + 360) % 360;
+          const speed = 10 + Math.round(Math.random() * 12);
+          hass.states = {
+            ...hass.states,
+            "sensor.wind_speed": { ...hass.states["sensor.wind_speed"], state: String(speed) },
+            "sensor.wind_direction": { ...hass.states["sensor.wind_direction"], state: String(Math.round(bearing)) },
+          };
+          card.hass = hass;
+        };
+        update();
+        liveTimer = setInterval(update, 1500);
+      });
+      unitBar.append(live);
 
       applyConfig();
     </script>
